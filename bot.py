@@ -243,6 +243,18 @@ Para pessoas, use a marcação <@id> de <participantes> ("eu", "mim" = a própri
 [[acao:memoria_add|<@id>|texto]] | [[acao:memoria_del|<@id>|número]] | [[acao:memoria_limpar|<@id>]] | \
 [[acao:bloquear|<@id>]] | [[acao:desbloquear|<@id>]] | [[acao:aleatorio|on ou off]] | \
 [[acao:lembrar|10m|texto]] | [[acao:apagar|quantidade de mensagens]] | [[acao:desligar]]
+Comandos (executam de verdade e mostram o resultado no chat). Quando ela perguntar ou pedir algo que um \
+destes comandos mostra ou faz (ex.: "quanto de aura eu tenho?", "meu perfil", "quem tem mais aura?", \
+"faz um ship de nós dois", "quero jogar forca"), NÃO invente números nem resultados: coloque a etiqueta e \
+diga algo curto como "deixa eu ver"; o sistema executa e mostra o resultado real (no máximo 3 por mensagem):
+[[acao:aura|<@id>]] | [[acao:perfil|<@id>]] | [[acao:humor|<@id>]] (sem pessoa = a própria criadora) | \
+[[acao:rank]] | [[acao:rankaura]] | [[acao:hoje]] | [[acao:ajuda]] | [[acao:status]] | [[acao:bloqueados]] | \
+[[acao:memoria_ver|<@id>]] | [[acao:ship|<@id>|<@id>]] | [[acao:rate|texto ou <@id>]] | [[acao:roast|<@id>]] | \
+[[acao:elogiar|<@id>]] | [[acao:duelo|<@id>]] | [[acao:julgar]] | [[acao:vd|verdade ou desafio|<@id>]] | \
+[[acao:quiz|tema]] | [[acao:quemdisse]] | [[acao:forca]] | [[acao:letra|letra ou palavra]] | \
+[[acao:moeda|<@id>|valor|cara ou coroa]] | [[acao:dado|<@id>|valor]] | [[acao:cavalos|<@id>|valor]] | \
+[[acao:sorte|valor]]
+Atenção: [[acao:humor|<@id>]] SEM valor consulta o humor; COM valor (ex.: [[acao:humor|<@id>|5]]) define o humor.
 Responda curto, no seu jeito, confirmando o que vai fazer; o sistema anexa o resultado real. \
 Para qualquer outro pedido, apenas converse normalmente."""
 
@@ -262,7 +274,7 @@ HELP_ADMIN = (
 HELP_OWNER = (
     "**Só a criadora:** `sethumor`, `setaura`, `addaura`, `apelido`, `memoria`, `status`, "
     "`esquecer @outra pessoa` e `/apagar`.\n"
-    "Dica: você também pode pedir essas coisas conversando com ela (ex.: \"adicione 5000 de aura pra mim\")."
+    "Dica: você também pode pedir essas coisas conversando com ela (ex.: \"adicione 5000 de aura pra mim\" ou \"quanto de aura eu tenho?\")."
 )
 
 
@@ -2158,6 +2170,131 @@ def split_text(text: str, size: int = 1900):
     return [text[i:i + size] for i in range(0, len(text), size)] or ["..."]
 
 
+CMD_KINDS = {
+    "aura", "perfil", "humor", "rank", "rankaura", "hoje", "ajuda", "status", "bloqueados",
+    "memoria_ver", "ship", "rate", "roast", "elogiar", "duelo", "julgar", "vd", "quiz",
+    "quemdisse", "forca", "letra", "moeda", "dado", "cavalos", "sorte",
+}
+
+
+async def resolve_user(message: discord.Message, arg: str):
+    arg = (arg or "").strip()
+    if not arg or arg.lower() in ("eu", "mim", "me", "eu mesma"):
+        return message.author
+    m = re.search(r"\d{15,20}", arg)
+    if not m:
+        return None
+    uid = int(m.group())
+    if uid == message.author.id:
+        return message.author
+    for u in message.mentions:
+        if u.id == uid:
+            return u
+    if message.guild:
+        mem = message.guild.get_member(uid)
+        if mem:
+            return mem
+        try:
+            return await message.guild.fetch_member(uid)
+        except discord.HTTPException:
+            return None
+    return None
+
+
+async def run_owner_commands(message: discord.Message, cmds):
+    """Roda os comandos (consultas, brincadeiras, jogos) pedidos em linguagem natural pela criadora."""
+    ctx = Ctx(guild=message.guild, channel=message.channel, author=message.author, message=message)
+    me = message.author
+    for act in cmds[:3]:
+        kind = act[0].lower()
+        users, texts = [], []
+        for a in act[1:]:
+            if re.search(r"\d{15,20}", a) or a.lower() in ("eu", "mim", "me", "eu mesma"):
+                u = await resolve_user(message, a)
+                if u:
+                    users.append(u)
+            elif a:
+                texts.append(a)
+        others = [u for u in users if u.id != me.id]
+        first = users[0] if users else me
+        amount = next((v for v in (_to_int(t) for t in texts) if v is not None), None)
+        try:
+            if kind == "aura":
+                await cmd_aura(ctx, first)
+            elif kind == "perfil":
+                await cmd_perfil(ctx, first)
+            elif kind == "humor":
+                await cmd_humor(ctx, first)
+            elif kind == "rank":
+                await cmd_rank(ctx)
+            elif kind == "rankaura":
+                await cmd_rankaura(ctx)
+            elif kind == "hoje":
+                await cmd_hoje(ctx)
+            elif kind == "ajuda":
+                await cmd_ajuda(ctx)
+            elif kind == "status":
+                await cmd_status(ctx)
+            elif kind == "bloqueados":
+                await cmd_bloqueados(ctx)
+            elif kind == "memoria_ver":
+                await cmd_memoria(ctx, "ver", first)
+            elif kind == "ship":
+                if len(users) >= 2:
+                    await cmd_ship(ctx, users[0], users[1])
+                elif others:
+                    await cmd_ship(ctx, me, others[0])
+                else:
+                    await ctx.send("⚠️ Com quem eu faço o ship?")
+            elif kind == "rate":
+                if texts:
+                    await cmd_rate(ctx, texts[0], texts[0])
+                elif users:
+                    await cmd_rate(ctx, users[0].display_name, f"user{users[0].id}")
+                else:
+                    await ctx.send("⚠️ O que eu devo avaliar?")
+            elif kind == "roast":
+                await cmd_roast(ctx, first)
+            elif kind == "elogiar":
+                await cmd_elogiar(ctx, first)
+            elif kind == "duelo":
+                if others:
+                    await cmd_duelo(ctx, me, others[0])
+                else:
+                    await ctx.send("⚠️ Quem é o adversário do duelo?")
+            elif kind == "julgar":
+                await cmd_julgar(ctx)
+            elif kind == "vd":
+                tipo = next((t.lower() for t in texts if t.lower() in ("verdade", "desafio")), None)
+                await cmd_vd(ctx, tipo, first)
+            elif kind == "quiz":
+                await cmd_quiz(ctx, texts[0] if texts else "")
+            elif kind == "quemdisse":
+                await cmd_quemdisse(ctx)
+            elif kind == "forca":
+                await cmd_forca(ctx)
+            elif kind == "letra":
+                await cmd_letra(ctx, texts[0] if texts else "")
+            elif kind in ("moeda", "dado", "cavalos"):
+                if not others or amount is None:
+                    await ctx.send(f"⚠️ Para {kind} preciso de um adversário e do valor da aposta.")
+                elif kind == "moeda":
+                    side = "coroa" if any("coroa" in t.lower() for t in texts) else "cara"
+                    await cmd_moeda(ctx, others[0], amount, side)
+                elif kind == "dado":
+                    await cmd_dado(ctx, others[0], amount)
+                else:
+                    await cmd_cavalos(ctx, others[0], amount)
+            elif kind == "sorte":
+                if amount is None:
+                    await ctx.send("⚠️ Quanto de aura você quer apostar?")
+                else:
+                    await cmd_sorte(ctx, amount)
+        except Exception as e:
+            print("Erro ao rodar comando da criadora:", kind, e)
+            await ctx.send(f"⚠️ Não consegui executar '{kind}'.")
+
+
 def _to_int(text: str):
     m = re.fullmatch(r"\s*([+-]?)\s*(\d[\d.,_ ]*)\s*", text or "")
     if not m:
@@ -2339,7 +2476,7 @@ async def converse(message: discord.Message, replied, spontaneous: bool = False)
     )
 
     score = 30 if is_owner(author) else store.get_affinity(gid, author.id)  # criadora: 20 acima do limite
-    system = build_system(gid, score, spontaneous, owner=is_owner(author))
+    system = build_system(gid, score, spontaneous, owner=is_owner(author) and not spontaneous)
 
     delta, facts_new, nick_new, pervert, mode_new, actions = 0, [], None, False, None, []
     async with message.channel.typing():
@@ -2367,7 +2504,13 @@ async def converse(message: discord.Message, replied, spontaneous: bool = False)
         await store.set_nick(gid, author.id, nick_new)
 
     power_off, purge_n = False, 0
-    if is_owner(author) and actions:  # só a criadora executa ações pela conversa
+    cmd_acts = []
+    if is_owner(author) and actions and not spontaneous:
+        # comandos de consulta/jogo (rodam depois da resposta) x ações que mudam dados (rodam já)
+        cmd_acts = [a for a in actions
+                    if a[0].lower() in CMD_KINDS or (a[0].lower() == "humor" and len(a) < 3)]
+        actions = [a for a in actions if a not in cmd_acts]
+    if is_owner(author) and actions and not spontaneous:  # só a criadora executa ações pela conversa
         lines, power_off, purge_n = await run_owner_actions(message, actions, people)
         if lines:
             text = text + "\n\n" + "\n".join(lines)
@@ -2381,6 +2524,9 @@ async def converse(message: discord.Message, replied, spontaneous: bool = False)
             sent_first = await message.reply(chunk, mention_author=False, allowed_mentions=allowed)
         else:
             await message.channel.send(chunk, allowed_mentions=allowed)
+
+    if cmd_acts:
+        await run_owner_commands(message, cmd_acts)
 
     if purge_n and sent_first is not None and hasattr(message.channel, "purge"):
         try:  # apaga as mensagens anteriores à resposta (inclusive o pedido)
